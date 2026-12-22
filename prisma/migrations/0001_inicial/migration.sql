@@ -46,7 +46,7 @@ CREATE TYPE "MessageStatus" AS ENUM ('PENDENTE', 'ENVIADA', 'FALHOU', 'MANUAL');
 -- CreateTable
 CREATE TABLE "PlatformSetting" (
     "id" INTEGER NOT NULL DEFAULT 1,
-    "trialDays" INTEGER NOT NULL DEFAULT 14,
+    "trialDays" INTEGER NOT NULL DEFAULT 30,
     "graceDays" INTEGER NOT NULL DEFAULT 5,
     "supportContact" TEXT NOT NULL DEFAULT '',
     "paymentInstructions" TEXT NOT NULL DEFAULT '',

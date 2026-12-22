@@ -9,6 +9,7 @@ if (!/test/.test(process.env.DATABASE_URL ?? "")) throw new Error("Use um banco 
 test("assinar, receber, repetir aviso, acabar o cupom, recusar e cancelar", async () => {
   const { prisma } = await import("../src/server/db");
   const { startCheckout, handleWebhook, cancelSubscription, takePlatformCoupon } = await import("../src/server/billing");
+  const { subscriptionAccess } = await import("../src/server/access");
   const run = Date.now().toString(36), calls: { method: string; path: string; body: any }[] = [];
   const pays: Record<string, any> = {};
   const state = { status: "pending" };
@@ -25,6 +26,8 @@ test("assinar, receber, repetir aviso, acabar o cupom, recusar e cancelar", asyn
   const t = await prisma.tenant.create({ data: { type: "BARBEARIA", name: "MP " + run, subscription: { create: { planId: plan.id, status: "TESTE", currentPeriodEnd: new Date(Date.now() - 864e5), ...(await takePlatformCoupon(prisma as any, "mp" + run)) } } } });
   const sub = () => prisma.subscription.findUniqueOrThrow({ where: { tenantId: t.id } });
 
+  const access = async (at = new Date()) => subscriptionAccess(await sub(), 5, at).ok;
+  assert.equal(await access(), false, "teste encerrado bloqueia sozinho");
   assert.equal((await startCheckout(t.id, "a@b.com")).url, "https://mp.test/pagar");
   assert.equal(calls.at(-1)!.body.auto_recurring.transaction_amount, 70);
   state.status = "authorized";
@@ -40,6 +43,9 @@ test("assinar, receber, repetir aviso, acabar o cupom, recusar e cancelar", asyn
   const s = await sub();
   assert.equal(await prisma.payment.count({ where: { tenantId: t.id } }), 1, "aviso repetido não duplica");
   assert.equal(s.status, "ATIVA");
+  assert.equal(await access(), true, "pagamento aprovado libera sozinho");
+  assert.equal(await access(new Date(s.currentPeriodEnd.getTime() + 4 * 864e5)), true, "tolerância depois do vencimento");
+  assert.equal(await access(new Date(s.currentPeriodEnd.getTime() + 6 * 864e5)), false, "sem renovação, bloqueia de novo");
   const days = (s.currentPeriodEnd.getTime() - Date.now()) / 864e5;
   assert.ok(days > 27 && days < 31.1, `um mês de acesso, não ${days}`);
   assert.equal(calls.filter((c) => c.method === "PUT" && c.body.auto_recurring?.transaction_amount === 100).length, 1, "preço cheio depois do cupom");

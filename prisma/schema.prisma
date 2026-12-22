@@ -108,7 +108,7 @@ enum MessageStatus {
 
 model PlatformSetting {
   id                  Int    @id @default(1)
-  trialDays           Int    @default(14)
+  trialDays           Int    @default(30)
   graceDays           Int    @default(5)
   supportContact      String @default("")
   paymentInstructions String @default("")

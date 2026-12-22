@@ -22,7 +22,7 @@ export async function endSession() {
 }
 
 export async function getSettings() {
-  return (await prisma.platformSetting.findUnique({ where: { id: 1 } })) ?? { id: 1, trialDays: 14, graceDays: 5, supportContact: "", paymentInstructions: "" };
+  return (await prisma.platformSetting.findUnique({ where: { id: 1 } })) ?? { id: 1, trialDays: 30, graceDays: 5, supportContact: "", paymentInstructions: "" };
 }
 
 /** Usuário da sessão, com empresa, plano e situação de acesso. */
