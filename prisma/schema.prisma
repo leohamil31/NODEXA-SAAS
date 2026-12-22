@@ -1,0 +1,710 @@
+// Multiempresa (multi-tenant): toda tabela operacional tem tenantId, e as relações
+// entre elas usam chave composta (tenantId, id). Assim o próprio PostgreSQL recusa
+// um registro de uma empresa que aponte para dados de outra.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum TenantType {
+  BARBEARIA
+  DISTRIBUIDORA
+}
+
+enum Role {
+  MASTER
+  DONO
+  GERENTE
+  FUNCIONARIO
+}
+
+enum SubStatus {
+  TESTE
+  ATIVA
+  INADIMPLENTE
+  CANCELADA
+}
+
+enum PaymentStatus {
+  PENDENTE
+  PAGO
+  FALHOU
+  ESTORNADO
+}
+
+enum ApptStatus {
+  AGENDADO
+  CONFIRMADO
+  CONCLUIDO
+  CANCELADO
+  FALTOU
+}
+
+enum MoveType {
+  ENTRADA
+  SAIDA
+  VENDA
+  PERDA
+  AJUSTE
+  DEVOLUCAO
+}
+
+enum PayMethod {
+  DINHEIRO
+  PIX
+  DEBITO
+  CREDITO
+  BOLETO
+  A_PRAZO
+  OUTRO
+}
+
+enum SaleStatus {
+  CONCLUIDA
+  CANCELADA
+}
+
+enum EntryKind {
+  ENTRADA
+  SAIDA
+}
+
+enum EntryNature {
+  FIXA
+  VARIAVEL
+}
+
+enum EntryOrigin {
+  MANUAL
+  VENDA
+  COMPRA
+  COMISSAO
+  ESTORNO
+}
+
+enum CampaignKind {
+  MANUAL
+  AUTOMATICA
+}
+
+enum Channel {
+  WHATSAPP
+  EMAIL
+}
+
+enum MessageStatus {
+  PENDENTE
+  ENVIADA
+  FALHOU
+  MANUAL
+}
+
+// ───────────── Plataforma ─────────────
+
+model PlatformSetting {
+  id                  Int    @id @default(1)
+  trialDays           Int    @default(14)
+  graceDays           Int    @default(5)
+  supportContact      String @default("")
+  paymentInstructions String @default("")
+}
+
+model Plan {
+  id            String         @id @default(cuid())
+  name          String
+  description   String         @default("")
+  priceCents    Int
+  maxUsers      Int            @default(0) // 0 = ilimitado
+  maxCustomers  Int            @default(0)
+  maxProducts   Int            @default(0)
+  features      String[]
+  active        Boolean        @default(true)
+  sort          Int            @default(0)
+  subscriptions Subscription[]
+}
+
+model PlatformCoupon {
+  id             String         @id @default(cuid())
+  code           String         @unique
+  percentOff     Int            @default(0)
+  amountOffCents Int            @default(0)
+  months         Int            @default(1) // por quantas mensalidades vale; 0 = sempre
+  maxUses        Int            @default(0)
+  used           Int            @default(0)
+  expiresAt      DateTime?      @db.Date
+  active         Boolean        @default(true)
+  subscriptions  Subscription[]
+}
+
+model Tenant {
+  id            String     @id @default(cuid())
+  type          TenantType
+  name          String
+  document      String     @default("")
+  email         String     @default("")
+  phone         String     @default("")
+  address       String     @default("")
+  timezone      String     @default("America/Sao_Paulo")
+  blocked       Boolean    @default(false)
+  blockedReason String     @default("")
+  saleSeq       Int        @default(0)
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  notifiedAt    DateTime?  @db.Timestamptz(3)
+
+  // Mensagens
+  waPhoneId     String @default("")
+  waTokenEnc    String @default("")
+  msgMinDays    Int    @default(7) // intervalo mínimo entre mensagens para o mesmo cliente
+  inactiveDays  Int    @default(30)
+  expiryDays    Int    @default(30)
+
+  // Fidelidade
+  loyaltyOn     Boolean @default(false)
+  loyaltyGoal   Int     @default(10)
+  loyaltyPct    Int     @default(100)
+
+  subscription  Subscription?
+  payments      Payment[]
+  users         User[]
+  customers     Customer[]
+  suppliers     Supplier[]
+  products      Product[]
+  productUnits  ProductUnit[]
+  batches       Batch[]
+  moves         StockMove[]
+  purchases     Purchase[]
+  purchaseItems PurchaseItem[]
+  sales         Sale[]
+  saleItems     SaleItem[]
+  professionals Professional[]
+  services      Service[]
+  appointments  Appointment[]
+  commissions   Commission[]
+  entries       Entry[]
+  cashSessions  CashSession[]
+  coupons       Coupon[]
+  campaigns     Campaign[]
+  messages      Message[]
+  notifications Notification[]
+}
+
+model Subscription {
+  id                String          @id @default(cuid())
+  tenantId          String          @unique
+  planId            String
+  status            SubStatus
+  trialEndsAt       DateTime?       @db.Timestamptz(3)
+  currentPeriodEnd  DateTime        @db.Timestamptz(3)
+  cancelAtPeriodEnd Boolean         @default(false)
+  couponId          String?
+  couponMonthsLeft  Int             @default(0) // -1 = sempre
+  gatewayId         String?         @unique
+  gatewayStatus     String          @default("")
+  gatewayCents      Int             @default(0)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  canceledAt        DateTime?       @db.Timestamptz(3)
+  tenant            Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan              Plan            @relation(fields: [planId], references: [id])
+  coupon            PlatformCoupon? @relation(fields: [couponId], references: [id])
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  tenantId    String?
+  tenantName  String
+  amountCents Int
+  status      PaymentStatus
+  method      String
+  gatewayId   String?       @unique
+  paidAt      DateTime?     @db.Timestamptz(3)
+  periodEnd   DateTime?     @db.Timestamptz(3)
+  note        String        @default("")
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  // Empresa excluída: o recebimento continua no histórico financeiro da plataforma.
+  tenant      Tenant?       @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([paidAt])
+}
+
+model User {
+  id           String          @id @default(cuid())
+  tenantId     String?
+  role         Role
+  name         String
+  email        String          @unique
+  passwordHash String
+  active       Boolean         @default(true)
+  createdAt    DateTime        @default(now()) @db.Timestamptz(3)
+  lastLoginAt  DateTime?       @db.Timestamptz(3)
+  tenant       Tenant?         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessions     Session[]
+  resets       PasswordReset[]
+
+  @@index([tenantId])
+}
+
+model Session {
+  tokenHash String   @id
+  userId    String
+  expiresAt DateTime @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordReset {
+  tokenHash String    @id
+  userId    String
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime @db.Timestamptz(3)
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  tenantId   String?
+  tenantName String   @default("")
+  userId     String?
+  userName   String   @default("")
+  action     String
+  detail     String   @default("")
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([tenantId, createdAt])
+  @@index([createdAt])
+}
+
+// ───────────── Cadastros das empresas ─────────────
+
+model Customer {
+  id            String        @id @default(cuid())
+  tenantId      String
+  name          String
+  phone         String        @default("")
+  whatsapp      String        @default("")
+  email         String        @default("")
+  document      String        @default("")
+  address       String        @default("")
+  birthDate     DateTime?     @db.Date
+  notes         String        @default("")
+  preferences   String        @default("")
+  consentAt     DateTime?     @db.Timestamptz(3)
+  optOutAt      DateTime?     @db.Timestamptz(3)
+  unsubToken    String        @unique @default(uuid())
+  loyaltyPoints Int           @default(0)
+  active        Boolean       @default(true)
+  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sales         Sale[]
+  appointments  Appointment[]
+  entries       Entry[]
+  messages      Message[]
+  coupons       Coupon[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, name])
+}
+
+model Supplier {
+  id        String     @id @default(cuid())
+  tenantId  String
+  name      String
+  document  String     @default("")
+  phone     String     @default("")
+  email     String     @default("")
+  address   String     @default("")
+  notes     String     @default("")
+  active    Boolean    @default(true)
+  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products  Product[]
+  purchases Purchase[]
+  entries   Entry[]
+
+  @@unique([tenantId, id])
+}
+
+model Product {
+  id            String         @id @default(cuid())
+  tenantId      String
+  name          String
+  description   String         @default("")
+  category      String         @default("")
+  brand         String         @default("")
+  barcode       String?
+  unit          String         @default("un")
+  qty           Decimal        @default(0) @db.Decimal(14, 3)
+  cost          Decimal        @default(0) @db.Decimal(16, 4) // custo médio por unidade, em centavos
+  priceCents    Int
+  minQty        Decimal        @default(0) @db.Decimal(14, 3)
+  supplierId    String?
+  active        Boolean        @default(true)
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier      Supplier?      @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  units         ProductUnit[]
+  batches       Batch[]
+  moves         StockMove[]
+  saleItems     SaleItem[]
+  purchaseItems PurchaseItem[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, barcode])
+  @@index([tenantId, name])
+}
+
+// Embalagens de venda: caixa, fardo, engradado...
+model ProductUnit {
+  id         String  @id @default(cuid())
+  tenantId   String
+  productId  String
+  name       String
+  factor     Decimal @db.Decimal(14, 3)
+  priceCents Int
+  barcode    String?
+  active     Boolean @default(true)
+  tenant     Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product    Product @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, barcode])
+}
+
+model Batch {
+  id        String   @id @default(cuid())
+  tenantId  String
+  productId String
+  code      String   @default("")
+  expiresAt DateTime @db.Date
+  qty       Decimal  @db.Decimal(14, 3)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, expiresAt])
+}
+
+model StockMove {
+  id        String   @id @default(cuid())
+  tenantId  String
+  productId String
+  type      MoveType
+  qty       Decimal  @db.Decimal(14, 3)
+  balance   Decimal  @db.Decimal(14, 3)
+  unitCost  Decimal  @db.Decimal(16, 4)
+  reason    String   @default("")
+  userName  String   @default("")
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, createdAt])
+  @@index([productId, createdAt])
+}
+
+model Purchase {
+  id         String         @id @default(cuid())
+  tenantId   String
+  supplierId String
+  totalCents Int
+  invoice    String         @default("")
+  createdAt  DateTime       @default(now()) @db.Timestamptz(3)
+  tenant     Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier   Supplier       @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  items      PurchaseItem[]
+  entries    Entry[]
+
+  @@unique([tenantId, id])
+}
+
+model PurchaseItem {
+  id         String   @id @default(cuid())
+  tenantId   String
+  purchaseId String
+  productId  String
+  unitName   String
+  factor     Decimal  @db.Decimal(14, 3)
+  qty        Decimal  @db.Decimal(14, 3)
+  costCents  Int // valor negociado por embalagem
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  purchase   Purchase @relation(fields: [tenantId, purchaseId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+  product    Product  @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+// ───────────── Vendas e atendimentos ─────────────
+
+model Sale {
+  id             String        @id @default(cuid())
+  tenantId       String
+  number         Int
+  requestKey     String
+  customerId     String?
+  professionalId String?
+  sellerId       String
+  sellerName     String
+  subtotalCents  Int
+  discountCents  Int
+  totalCents     Int
+  costCents      Int
+  method         PayMethod
+  couponId       String?
+  loyaltyDelta   Int           @default(0)
+  status         SaleStatus    @default(CONCLUIDA)
+  cancelReason   String        @default("")
+  canceledBy     String        @default("")
+  canceledAt     DateTime?     @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  tenant         Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer?     @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  professional   Professional? @relation(fields: [tenantId, professionalId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  coupon         Coupon?       @relation(fields: [tenantId, couponId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  items          SaleItem[]
+  entries        Entry[]
+  commissions    Commission[]
+  appointments   Appointment[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, number])
+  @@unique([tenantId, requestKey])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, customerId])
+}
+
+model SaleItem {
+  id          String   @id @default(cuid())
+  tenantId    String
+  saleId      String
+  productId   String?
+  serviceId   String?
+  description String
+  unitName    String   @default("un")
+  factor      Decimal  @default(1) @db.Decimal(14, 3)
+  qty         Decimal  @db.Decimal(14, 3)
+  priceCents  Int
+  totalCents  Int
+  netCents    Int // total já com a parte do desconto da venda
+  costCents   Int      @default(0)
+  batches     Json     @default("[]") // lotes consumidos, para devolver no cancelamento
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sale        Sale     @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+  product     Product? @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  service     Service? @relation(fields: [tenantId, serviceId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, saleId])
+  @@index([tenantId, productId])
+}
+
+model Professional {
+  id            String        @id @default(cuid())
+  tenantId      String
+  name          String
+  phone         String        @default("")
+  commissionPct Int           @default(0)
+  schedule      Json // 7 posições (domingo a sábado): {start,end,breakStart,breakEnd} em minutos, ou null
+  active        Boolean       @default(true)
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointments  Appointment[]
+  sales         Sale[]
+  commissions   Commission[]
+
+  @@unique([tenantId, id])
+}
+
+model Service {
+  id            String        @id @default(cuid())
+  tenantId      String
+  name          String
+  durationMin   Int
+  priceCents    Int
+  commissionPct Int? // vazio = usa a comissão do barbeiro
+  active        Boolean       @default(true)
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  appointments  Appointment[]
+  saleItems     SaleItem[]
+
+  @@unique([tenantId, id])
+}
+
+model Appointment {
+  id             String       @id @default(cuid())
+  tenantId       String
+  customerId     String
+  professionalId String
+  serviceId      String
+  startsAt       DateTime     @db.Timestamptz(3)
+  endsAt         DateTime     @db.Timestamptz(3)
+  status         ApptStatus   @default(AGENDADO)
+  priceCents     Int
+  notes          String       @default("")
+  rescheduled    Int          @default(0)
+  saleId         String?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer     @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  professional   Professional @relation(fields: [tenantId, professionalId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  service        Service      @relation(fields: [tenantId, serviceId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  sale           Sale?        @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, startsAt])
+  @@index([professionalId, startsAt])
+}
+
+model Commission {
+  id             String       @id @default(cuid())
+  tenantId       String
+  professionalId String
+  saleId         String
+  baseCents      Int
+  amountCents    Int
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  paidAt         DateTime?    @db.Timestamptz(3)
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  professional   Professional @relation(fields: [tenantId, professionalId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  sale           Sale         @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, professionalId])
+}
+
+// ───────────── Financeiro ─────────────
+
+model Entry {
+  id            String       @id @default(cuid())
+  tenantId      String
+  kind          EntryKind
+  origin        EntryOrigin  @default(MANUAL)
+  description   String
+  category      String       @default("")
+  nature        EntryNature  @default(VARIAVEL)
+  amountCents   Int
+  dueDate       DateTime     @db.Date
+  paidAt        DateTime?    @db.Timestamptz(3)
+  method        PayMethod?
+  customerId    String?
+  supplierId    String?
+  saleId        String?
+  purchaseId    String?
+  cashSessionId String?
+  canceledAt    DateTime?    @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer      Customer?    @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  supplier      Supplier?    @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  sale          Sale?        @relation(fields: [tenantId, saleId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  purchase      Purchase?    @relation(fields: [tenantId, purchaseId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  cashSession   CashSession? @relation(fields: [tenantId, cashSessionId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, dueDate])
+  @@index([tenantId, paidAt])
+}
+
+model CashSession {
+  id            String    @id @default(cuid())
+  tenantId      String
+  openedAt      DateTime  @default(now()) @db.Timestamptz(3)
+  openedBy      String
+  openingCents  Int
+  closedAt      DateTime? @db.Timestamptz(3)
+  closedBy      String    @default("")
+  expectedCents Int       @default(0)
+  countedCents  Int       @default(0)
+  note          String    @default("")
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  entries       Entry[]
+
+  @@unique([tenantId, id])
+}
+
+// ───────────── Marketing ─────────────
+
+model Coupon {
+  id             String     @id @default(cuid())
+  tenantId       String
+  code           String
+  percentOff     Int        @default(0)
+  amountOffCents Int        @default(0)
+  expiresAt      DateTime?  @db.Date
+  maxUses        Int        @default(0)
+  used           Int        @default(0)
+  customerId     String?
+  active         Boolean    @default(true)
+  tenant         Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer?  @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  sales          Sale[]
+  campaigns      Campaign[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+}
+
+model Campaign {
+  id           String       @id @default(cuid())
+  tenantId     String
+  name         String
+  kind         CampaignKind
+  channel      Channel
+  segment      Json // regra de público, ver src/lib/segment.ts
+  subject      String       @default("")
+  message      String
+  waTemplate   String       @default("")
+  waLang       String       @default("pt_BR")
+  waParams     String       @default("")
+  couponId     String?
+  scheduledAt  DateTime?    @db.Timestamptz(3)
+  sendHour     Int          @default(10)
+  cooldownDays Int          @default(30)
+  active       Boolean      @default(true)
+  lastRunDay   String       @default("")
+  doneAt       DateTime?    @db.Timestamptz(3)
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  coupon       Coupon?      @relation(fields: [tenantId, couponId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  messages     Message[]
+
+  @@unique([tenantId, id])
+}
+
+model Message {
+  id         String        @id @default(cuid())
+  tenantId   String
+  campaignId String
+  customerId String
+  channel    Channel
+  recipient  String
+  body       String
+  status     MessageStatus @default(PENDENTE)
+  error      String        @default("")
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+  sentAt     DateTime?     @db.Timestamptz(3)
+  tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign   Campaign      @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction)
+  customer   Customer      @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, customerId, createdAt])
+  @@index([tenantId, status])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  tenantId  String
+  key       String
+  kind      String
+  title     String
+  href      String    @default("")
+  readAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, key])
+  @@index([tenantId, createdAt])
+}

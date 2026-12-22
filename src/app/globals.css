@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"] *));
+
+@theme inline {
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-soft: var(--soft);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-pri: var(--pri);
+  --color-pri-ink: var(--pri-ink);
+  --color-side: var(--side);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+}
+
+:root {
+  color-scheme: light;
+  --bg: #eef1f5; --card: #ffffff; --soft: #f5f7fa; --line: #d9dfe7; --ink: #17202c; --mute: #556173;
+  --good: #1a7340; --warn: #8f5a00; --bad: #b3261e; --in: #257de0; --out: #f47230;
+  --pri: #2c3e57; --pri-ink: #ffffff; --side: #1d2939; --edge: #2c3e57;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #10151c; --card: #19202a; --soft: #212a36; --line: #303b4a; --ink: #e9edf3; --mute: #9eabbd;
+  --good: #62c58a; --warn: #e2b04e; --bad: #f28b82; --in: #338ced; --out: #e76624; --pri: #a9bdd8; --pri-ink: #10151c;
+}
+/* Barbearia: o poste. Azul-marinho com a faixa vermelha, branca e azul. */
+[data-sys="barbearia"] { --pri: #1b4a8a; --side: #132a4d; --edge: repeating-linear-gradient(135deg, #c3312b 0 10px, #fff 10px 20px, #3f78c4 20px 30px, #fff 30px 40px); }
+[data-theme="dark"] [data-sys="barbearia"] { --pri: #86aeea; --side: #0e1d36; }
+/* Distribuidora: a pilha de engradados. Verde-garrafa com caixas âmbar. */
+[data-sys="distribuidora"] { --pri: #13613f; --side: #0f3a29; --edge: repeating-linear-gradient(180deg, #e3a21a 0 18px, #0f3a29 18px 21px, #c78910 21px 39px, #0f3a29 39px 42px); }
+[data-theme="dark"] [data-sys="distribuidora"] { --pri: #67c79c; --side: #0a281c; }
+/* Master */
+[data-sys="master"] { --pri: #54418c; --side: #2b2345; --edge: #7a64b8; }
+[data-theme="dark"] [data-sys="master"] { --pri: #b8a5ec; --side: #1c172e; }
+
+@layer base {
+  body { @apply bg-bg text-ink font-sans antialiased; font-size: 15px; }
+  h1, h2, h3 { font-variation-settings: "wdth" 112; @apply font-semibold tracking-tight; text-wrap: balance; }
+  :focus-visible { outline: 2px solid var(--pri); outline-offset: 2px; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .55; }
+  table { font-variant-numeric: tabular-nums; }
+  dialog::backdrop { background: rgb(10 15 25 / .55); }
+}
+@layer components {
+  .panel { @apply bg-card border border-line rounded-lg; }
+  .input { @apply w-full min-h-11 rounded-md border border-line bg-card px-3 py-2 text-ink placeholder:text-mute/70; }
+  .btn { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-4 font-medium whitespace-nowrap transition-colors; }
+  .btn-pri { @apply bg-pri text-pri-ink hover:opacity-90; }
+  .btn-sec { @apply border border-line bg-card hover:bg-soft; }
+  .btn-bad { @apply border border-line bg-card text-bad hover:bg-soft; }
+  .btn-sm { @apply min-h-9 px-3 text-sm; }
+  .num { font-variant-numeric: tabular-nums; }
+}
+@keyframes pop { from { opacity: 0; transform: translateY(8px); } }
+dialog[open], .toast { animation: pop .16s ease-out; }
+@media (prefers-reduced-motion: reduce) { *, dialog[open], .toast { animation: none !important; transition: none !important; } }
+@media print {
+  body * { visibility: hidden; }
+  .receipt, .receipt * { visibility: visible; }
+  .receipt { position: fixed; inset: 0 auto auto 0; width: 80mm; padding: 4mm; color: #000; background: #fff; border: 0; }
+}
