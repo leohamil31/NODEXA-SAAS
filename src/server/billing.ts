@@ -3,6 +3,7 @@ import { lockTenant, prisma } from "./db";
 import { ApiError, audit, bad } from "./http";
 import { addMonths } from "./time";
 import { appUrl } from "./messaging";
+import { brl, notifyOwner } from "./billing-notices";
 import { APP_NAME } from "@/lib/features";
 import type { Plan, PlatformCoupon, Subscription } from "@/generated/prisma/client";
 
@@ -56,7 +57,12 @@ export async function recordPayment(tenantId: string, p: { amountCents: number; 
     });
     return { payment, sub: updated };
   });
-  if (out) await syncGatewayPrice(out.sub);
+  if (out) {
+    // Uma falha aqui não desfaz o pagamento já registrado; a rotina diária tenta de novo.
+    await syncGatewayPrice(out.sub).catch((e) => console.error("Valor no Mercado Pago", e));
+    const until = out.sub.currentPeriodEnd.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
+    await notifyOwner(tenantId, `pago:${out.payment.id}`, "Pagamento recebido", `Recebemos ${brl(p.amountCents)}. Seu acesso está liberado até ${until}. Este aviso não é nota fiscal.`);
+  }
   return out?.payment ?? null;
 }
 
@@ -114,19 +120,44 @@ export async function handleWebhook(type: string, dataId: string) {
     });
   }
   if (type === "subscription_authorized_payment") {
-    const r = await mp<{ id: number; preapproval_id: string; transaction_amount: number; payment?: { id: number; status: string } }>("GET", `/authorized_payments/${id}`);
-    const s = await prisma.subscription.findUnique({ where: { gatewayId: String(r.preapproval_id) }, include: { tenant: true } });
-    if (!s || !r.payment) return;
-    const gatewayId = `mp:${r.id}`, amountCents = Math.round(r.transaction_amount * 100);
-    if (r.payment.status === "approved") {
-      if (await recordPayment(s.tenantId, { amountCents, method: "Mercado Pago", gatewayId })) await audit({ tenantId: s.tenantId, tenantName: s.tenant.name, userName: "Mercado Pago", action: "Mensalidade recebida", detail: `R$ ${r.transaction_amount.toFixed(2)}` });
-    } else if (r.payment.status === "rejected" || r.payment.status === "refunded" || r.payment.status === "charged_back") {
-      const status = r.payment.status === "rejected" ? ("FALHOU" as const) : ("ESTORNADO" as const);
-      const prior = await prisma.payment.findUnique({ where: { gatewayId } });
-      if (prior) { if (status === "ESTORNADO" || prior.status !== "PAGO") await prisma.payment.update({ where: { id: prior.id }, data: { status } }); }
-      else await prisma.payment.create({ data: { tenantId: s.tenantId, tenantName: s.tenant.name, amountCents, status, method: "Mercado Pago", gatewayId } });
-    }
+    await applyCharge(await mp<Charge>("GET", `/authorized_payments/${id}`));
   }
+}
+
+type Charge = { id: number | string; preapproval_id: string; transaction_amount: number; payment?: { id: number; status: string } };
+async function applyCharge(r: Charge) {
+  const s = await prisma.subscription.findUnique({ where: { gatewayId: String(r.preapproval_id) }, include: { tenant: true } });
+  if (!s || !r.payment) return;
+  const gatewayId = `mp:${r.id}`, amountCents = Math.round(r.transaction_amount * 100);
+  if (r.payment.status === "approved") {
+    if (await recordPayment(s.tenantId, { amountCents, method: "Mercado Pago", gatewayId })) await audit({ tenantId: s.tenantId, tenantName: s.tenant.name, userName: "Mercado Pago", action: "Mensalidade recebida", detail: `R$ ${r.transaction_amount.toFixed(2)}` });
+  } else if (r.payment.status === "rejected" || r.payment.status === "refunded" || r.payment.status === "charged_back") {
+    const status = r.payment.status === "rejected" ? ("FALHOU" as const) : ("ESTORNADO" as const);
+    const prior = await prisma.payment.findUnique({ where: { gatewayId } });
+    if (prior) { if (status === "ESTORNADO" || prior.status !== "PAGO") await prisma.payment.update({ where: { id: prior.id }, data: { status } }); }
+    else await prisma.payment.create({ data: { tenantId: s.tenantId, tenantName: s.tenant.name, amountCents, status, method: "Mercado Pago", gatewayId } });
+    await notifyOwner(s.tenantId, `recusado:${gatewayId}:${status}`, status === "FALHOU" ? "Pagamento recusado" : "Pagamento devolvido", status === "FALHOU" ? "O cartão recusou a mensalidade. Confira o limite ou troque o cartão no Mercado Pago. Ele tenta cobrar de novo automaticamente." : "Um pagamento seu foi devolvido. Fale com o suporte se não reconhece essa devolução.");
+  }
+}
+
+/** Confere assinatura e cobranças direto no Mercado Pago, para o caso de um aviso se perder. */
+export async function reconcile(s: Pick<Subscription, "gatewayId">) {
+  if (!s.gatewayId || !gatewayReady()) return;
+  await handleWebhook("subscription_preapproval", s.gatewayId);
+  const r = await mp<{ results?: Charge[] }>("GET", `/authorized_payments/search?preapproval_id=${encodeURIComponent(s.gatewayId)}`);
+  for (const c of r.results ?? []) if (String(c.preapproval_id) === s.gatewayId) await applyCharge(c);
+  const now = await prisma.subscription.findUnique({ where: { gatewayId: s.gatewayId }, include: { plan: true, coupon: true } });
+  if (now) await syncGatewayPrice(now);
+}
+export async function reconcileAll(deadline: number) {
+  if (!gatewayReady()) return 0;
+  let n = 0;
+  // Só quem está perto de vencer, vencido ou esperando autorização.
+  for (const s of await prisma.subscription.findMany({ where: { gatewayId: { not: null }, gatewayStatus: { not: "cancelled" }, currentPeriodEnd: { lt: new Date(Date.now() + 2 * 86_400_000) } }, orderBy: { currentPeriodEnd: "desc" } })) {
+    if (Date.now() > deadline) break;
+    await reconcile(s).then(() => n++, (e) => console.error("Conferência", s.gatewayId, e));
+  }
+  return n;
 }
 
 /** Atualiza no banco a situação das assinaturas vencidas. */

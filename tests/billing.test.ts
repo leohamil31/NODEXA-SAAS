@@ -18,6 +18,7 @@ test("assinar, receber, repetir aviso, acabar o cupom, recusar e cancelar", asyn
     calls.push({ method: o.method, path, body });
     if (o.method === "POST") return Response.json({ id: "pre" + run, status: "pending", init_point: "https://mp.test/pagar" });
     if (body?.status) state.status = body.status;
+    if (path.startsWith("/authorized_payments/search")) return Response.json({ results: Object.values(pays) });
     if (path.startsWith("/authorized_payments/")) return Response.json(pays[path.split("/")[2]]);
     return Response.json({ id: "pre" + run, status: state.status });
   }) as any;
@@ -49,6 +50,23 @@ test("assinar, receber, repetir aviso, acabar o cupom, recusar e cancelar", asyn
   const days = (s.currentPeriodEnd.getTime() - Date.now()) / 864e5;
   assert.ok(days > 27 && days < 31.1, `um mês de acesso, não ${days}`);
   assert.equal(calls.filter((c) => c.method === "PUT" && c.body.auto_recurring?.transaction_amount === 100).length, 1, "preço cheio depois do cupom");
+
+  // Segunda mensalidade: o aviso se perdeu, e a conferência encontra o pagamento uma vez só.
+  const { reconcile } = await import("../src/server/billing");
+  const { sendBillingNotices } = await import("../src/server/billing-notices");
+  await prisma.subscription.update({ where: { tenantId: t.id }, data: { currentPeriodEnd: new Date(Date.now() - 8 * 864e5) } });
+  const mine = async (k: string) => prisma.notification.count({ where: { tenantId: t.id, key: { contains: k } } });
+  await sendBillingNotices(5, Date.now() + 1e4);
+  await sendBillingNotices(5, Date.now() + 1e4);
+  assert.equal(await mine("suspenso"), 1, "aviso de suspensão sai uma vez");
+  assert.equal(await mine("recusado"), 1);
+  assert.equal(await mine("pago"), 1);
+  pays.r2 = { id: "r2" + run, preapproval_id: "pre" + run, transaction_amount: 100, payment: { id: 2, status: "approved" } };
+  assert.equal(await access(), false);
+  await reconcile(await sub());
+  await reconcile(await sub());
+  assert.equal(await access(), true);
+  assert.equal(await prisma.payment.count({ where: { tenantId: t.id, status: "PAGO" } }), 2);
 
   await cancelSubscription(t.id);
   assert.equal(calls.at(-1)!.body.status, "cancelled");

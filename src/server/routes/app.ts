@@ -12,7 +12,7 @@ import { channelReady, render, renderVars } from "../messaging";
 import { refreshNotifications } from "../notifications";
 import { formatSchema, listReports, professionalStats, restock, runReport } from "../reports";
 import { toPdf, toXlsx } from "../export";
-import { cancelSubscription, gatewayReady, nextPrice, startCheckout, syncGatewayPrice, takePlatformCoupon } from "../billing";
+import { cancelSubscription, gatewayReady, nextPrice, reconcile, startCheckout, syncGatewayPrice, takePlatformCoupon } from "../billing";
 import { encrypt, hashPassword } from "../crypto";
 import { getSettings } from "../auth";
 import { addDays, addMonths, dateOnly, localDay, zoned } from "../time";
@@ -506,6 +506,9 @@ get("exportar-dados", { roles: OWNER, open: true, log: "Cópia dos dados baixada
 
 const S = { open: true, roles: OWNER };
 get("assinatura", S, async (c) => {
+  // Voltando do pagamento, confere na hora em vez de esperar o aviso do Mercado Pago.
+  if (c.sub.gatewayId && (c.sub.gatewayStatus === "pending" || c.sub.currentPeriodEnd < new Date()))
+    await rateLimit(`conferir:${c.tid}`, 4, 1).then(() => reconcile(c.sub)).catch((e) => { if (!(e instanceof ApiError)) console.error("Conferência", e); });
   const [sub, plans, payments, st] = await Promise.all([
     c.db.subscription.findFirstOrThrow({ include: { plan: true, coupon: true } }), prisma.plan.findMany({ where: { active: true }, orderBy: { sort: "asc" } }),
     c.db.payment.findMany({ orderBy: { createdAt: "desc" }, take: 36, select: { id: true, amountCents: true, status: true, method: true, paidAt: true, createdAt: true, periodEnd: true } }), getSettings(),

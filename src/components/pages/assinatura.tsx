@@ -1,6 +1,7 @@
 "use client";
-import { useState } from "react";
-import { Badge, Confirm, Load, Page, Section, Table, api, toast, useAction, useApi, useMe, type Tone } from "../ui";
+import useSWR from "swr";
+import { useRef, useState } from "react";
+import { Badge, Confirm, Load, Page, Section, Table, api, toast, useAction, useMe, type ApiErr, type Tone } from "../ui";
 import { FEATURES, SUB_STATUS } from "@/lib/features";
 import { brl, dt, n } from "@/lib/format";
 
@@ -13,9 +14,11 @@ export function PlanLimits({ p }: { p: any }) {
   return <ul className="space-y-1.5 text-[15px]"><li>{l(p.maxUsers, "usuário", "usuários")}</li><li>{l(p.maxCustomers, "cliente", "clientes")}</li><li>{l(p.maxProducts, "produto", "produtos")}</li>{p.features.map((f: string) => <li key={f}>{FEATURES[f as keyof typeof FEATURES]}</li>)}</ul>;
 }
 export default function Assinatura() {
-  const q = useApi<any>("app/assinatura"), me = useMe(), a = useAction(), [pick, setPick] = useState<any>(null), [coupon, setCoupon] = useState(""), [cancel, setCancel] = useState(false);
+  const was = useRef<boolean | null>(null);
+  const q = useSWR<any, ApiErr>("app/assinatura", (p: string) => api(p), { refreshInterval: (d: any) => (d?.recurring && !d.access.ok ? 20_000 : 0), onSuccess: (d: any) => { if (was.current === false && d.access.ok) location.reload(); was.current = d.access.ok; } }), me = useMe(), a = useAction(), [pick, setPick] = useState<any>(null), [coupon, setCoupon] = useState(""), [cancel, setCancel] = useState(false);
   if (me.role !== "DONO") return <Page title="Assinatura"><div className="panel p-6">Só o proprietário da conta pode ver a assinatura. Peça a ele para regularizar o acesso.</div></Page>;
   return <Page title="Assinatura"><Load q={q}>{(d) => <>
+    {d.recurring && !d.access.ok && <p role="status" className="rounded-md bg-soft p-4">Assinatura autorizada. Estamos esperando o Mercado Pago aprovar a primeira cobrança. O acesso é liberado sozinho e esta página se atualiza.</p>}
     <Section title={`Plano ${d.plan.name}`} aside={<Badge tone={SUB_TONE[d.access.status]}>{SUB_STATUS[d.access.status as keyof typeof SUB_STATUS]}</Badge>}>
       <p className="num text-2xl font-semibold">{brl(d.nextCents)} <span className="text-base font-normal text-mute">por mês{d.coupon && `, com o cupom ${d.coupon}`}</span></p>
       <p className="mt-1">{new Date(d.access.until) > new Date() ? "Acesso garantido até" : "Acesso venceu em"} {dt(d.access.until, DATE)}. {d.recurring && !d.cancelAtPeriodEnd && "A renovação é automática."}</p>
